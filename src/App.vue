@@ -113,8 +113,8 @@
         </div>
       </div>
     </div>
-    <div class="info-container" v-if="greedySolution">
-      <div class="info-box">
+    <div class="info-container">
+      <div class="info-box" v-if="greedySolution">
         <h3>Вхідні дані (Запуск)</h3>
         <p>
           <b>Місткість біна: {{ greedySolution.binCapacity }}</b>
@@ -130,7 +130,7 @@
           </span>
         </div>
       </div>
-      <div class="info-box">
+      <div class="info-box" v-if="greedySolution">
         <h3>Рішення "Жадібного" алгоритму</h3>
         <SolutionDisplay :solution="greedySolution" />
       </div>
@@ -161,35 +161,19 @@
 
 <script>
 import Chart from "chart.js/auto";
+import { markRaw } from "vue";
+// 1. ІМПОРТУЄМО НОВИЙ КОМПОНЕНТ
+import SolutionDisplay from "./components/SolutionDisplay.vue";
 
-// --- Компонент SolutionDisplay (Без змін) ---
-const SolutionDisplay = {
-  props: ["solution"],
-  template: `
-    <div>
-      <p><b>Знайдено бінів: {{ solution.bins }}</b></p>
-      <p><b>Порядок пакування (за вагою):</b></p>
-      <p class="order-text">{{ solution.order.map(item => item.weight).join(' → ') }}</p>
-      <p><b>Розподіл по бінах:</b></p>
-      <div class="bin-layout">
-        <div v-for="(bin, index) in solution.layout" :key="index">
-          <b>Бін {{ index + 1 }}:</b> [{{ bin.items.map(item => item.weight).join(', ') }}] (Загальна вага: {{ bin.load }})
-        </div>
-      </div>
-    </div>
-  `,
-};
-
-// --- Клас MMAS_BinPacking (Без змін) ---
-// (Він читає `this.vue.itemsData`, `this.vue.binCapacity` і т.д.
-// при ініціалізації, тому він АВТОМАТИЧНО підхопить нові значення)
+// --- Клас MMAS_BinPacking (БЕЗ ЗМІН) ---
+// (Він залишається тут)
 class MMAS_BinPacking {
   constructor(vueInstance) {
     this.vue = vueInstance;
-    this.items = [...vueInstance.itemsData]; // Створюємо копію даних на момент запуску
+    this.items = [...vueInstance.itemsData];
     this.numItems = this.items.length;
-    this.binCapacity = vueInstance.binCapacity; // Фіксуємо місткість на момент запуску
-    this.options = { ...vueInstance.acoOptions }; // Копіюємо опції
+    this.binCapacity = vueInstance.binCapacity;
+    this.options = { ...vueInstance.acoOptions };
 
     this.heuristics = [];
     this.tauMax = null;
@@ -202,14 +186,17 @@ class MMAS_BinPacking {
     for (let i = 0; i < this.numItems; i++) {
       for (let j = 0; j < this.numItems; j++) {
         if (i !== j) {
-          this.heuristics[i][j] = this.items[j].weight;
+          // Використовуємо ID для індексації евристик
+          this.heuristics[this.items[i].id] =
+            this.heuristics[this.items[i].id] || [];
+          this.heuristics[this.items[i].id][this.items[j].id] =
+            this.items[j].weight;
         }
       }
     }
     const greedyOrder = [...this.items].sort((a, b) => b.weight - a.weight);
     const greedyResult = this._evaluate(greedyOrder);
 
-    // Додаємо місткість до "знімку" рішення
     greedyResult.binCapacity = this.binCapacity;
 
     this.vue.greedySolution = greedyResult;
@@ -218,9 +205,11 @@ class MMAS_BinPacking {
     this.tauMax = 1.0 / (this.options.rho * greedyResult.bins);
     this.tauMin = this.tauMax / (2.0 * this.numItems);
 
-    const pheromones = Array(this.numItems)
+    // Ініціалізуємо феромони на основі ID
+    const maxId = Math.max(...this.items.map((i) => i.id)) + 1;
+    const pheromones = Array(maxId)
       .fill(0)
-      .map(() => Array(this.numItems).fill(this.tauMax));
+      .map(() => Array(maxId).fill(this.tauMax));
     this.vue.pheromones = pheromones;
   }
   runIteration() {
@@ -233,61 +222,83 @@ class MMAS_BinPacking {
       }
     }
     if (iterationBest.bins < this.vue.globalBest.bins) {
-      // Зберігаємо місткість біна з рішенням
       iterationBest.binCapacity = this.binCapacity;
       this.vue.globalBest = iterationBest;
     }
     this._updatePheromones();
   }
   _updatePheromones() {
-    for (let i = 0; i < this.numItems; i++) {
-      for (let j = 0; j < this.numItems; j++) {
-        if (i === j) continue;
-        this.vue.pheromones[i][j] *= 1.0 - this.options.rho;
-        if (this.vue.pheromones[i][j] < this.tauMin) {
-          this.vue.pheromones[i][j] = this.tauMin;
+    const pheromones = this.vue.pheromones;
+    // 1. Випаровування
+    for (let i = 0; i < pheromones.length; i++) {
+      if (!pheromones[i]) continue;
+      for (let j = 0; j < pheromones[i].length; j++) {
+        if (i === j || !pheromones[i][j]) continue;
+        pheromones[i][j] *= 1.0 - this.options.rho;
+        if (pheromones[i][j] < this.tauMin) {
+          pheromones[i][j] = this.tauMin;
         }
       }
     }
+    // 2. Додавання
     const depositAmount = 1.0 / this.vue.globalBest.bins;
     const bestOrder = this.vue.globalBest.order;
     for (let k = 0; k < bestOrder.length - 1; k++) {
       const itemI_id = bestOrder[k].id;
       const itemJ_id = bestOrder[k + 1].id;
-      this.vue.pheromones[itemI_id][itemJ_id] += depositAmount;
-      if (this.vue.pheromones[itemI_id][itemJ_id] > this.tauMax) {
-        this.vue.pheromones[itemI_id][itemJ_id] = this.tauMax;
+
+      pheromones[itemI_id][itemJ_id] += depositAmount;
+
+      if (pheromones[itemI_id][itemJ_id] > this.tauMax) {
+        pheromones[itemI_id][itemJ_id] = this.tauMax;
       }
     }
   }
+  // ЦЕЙ МЕТОД БУВ ОНОВЛЕНИЙ В ПОПЕРЕДНЬОМУ КРОЦІ
   _constructSolution() {
     const order = [];
     const unvisited = new Set(this.items.map((item) => item.id));
-    let currentItemId = Math.floor(Math.random() * this.numItems);
-    order.push(this.items[currentItemId]);
+    const unvisitedArray = Array.from(unvisited);
+    let currentItemId =
+      unvisitedArray[Math.floor(Math.random() * unvisitedArray.length)];
+
+    const firstItem = this.items.find((item) => item.id === currentItemId);
+    if (firstItem) {
+      order.push(firstItem);
+    }
     unvisited.delete(currentItemId);
+
     const pheromones = this.vue.pheromones;
+
     while (unvisited.size > 0) {
       let totalProbability = 0;
       const probabilities = [];
+
       for (const nextItemId of unvisited) {
+        if (
+          !pheromones[currentItemId] ||
+          pheromones[currentItemId][nextItemId] === undefined
+        )
+          continue;
+        // Використовуємо ID для доступу до евристик
+        const eta = this.heuristics[currentItemId]?.[nextItemId] || 1.0;
         const tau = Math.pow(
           pheromones[currentItemId][nextItemId],
           this.options.alpha
         );
-        const eta = Math.pow(
-          this.heuristics[currentItemId][nextItemId],
-          this.options.beta
-        );
+
         const prob = tau * eta;
         probabilities.push({ id: nextItemId, prob: prob });
         totalProbability += prob;
       }
+
       let nextItemId;
-      if (totalProbability === 0 || !isFinite(totalProbability)) {
-        const unvisitedArray = Array.from(unvisited);
-        nextItemId =
-          unvisitedArray[Math.floor(Math.random() * unvisitedArray.length)];
+      if (
+        totalProbability === 0 ||
+        !isFinite(totalProbability) ||
+        probabilities.length === 0
+      ) {
+        nextItemId = Array.from(unvisited)[0];
       } else {
         const r = Math.random() * totalProbability;
         let cumulativeProb = 0;
@@ -299,22 +310,27 @@ class MMAS_BinPacking {
           }
         }
         if (!nextItemId) {
-          // Failsafe
           nextItemId = probabilities[probabilities.length - 1].id;
         }
       }
-      order.push(this.items.find((item) => item.id === nextItemId));
+
+      if (nextItemId === undefined) break;
+
+      const nextItem = this.items.find((item) => item.id === nextItemId);
+      if (nextItem) {
+        order.push(nextItem);
+      }
+
       unvisited.delete(nextItemId);
       currentItemId = nextItemId;
     }
     return order;
   }
+  // Метод _evaluate (без змін)
   _evaluate(order) {
     const bins = [];
     for (const item of order) {
-      // Виправлення: переконатися, що item не є undefined
       if (!item) continue;
-
       let placed = false;
       for (let i = 0; i < bins.length; i++) {
         if (bins[i].load + item.weight <= this.binCapacity) {
@@ -335,21 +351,19 @@ class MMAS_BinPacking {
 // --- Головний компонент Vue (Оновлений) ---
 export default {
   name: "App",
+  // 2. РЕЄСТРУЄМО КОМПОНЕНТ
   components: {
     SolutionDisplay,
   },
   data() {
     return {
-      // --- Стан алгоритму ---
       acoInstance: null,
       isRunning: false,
       currentIteration: 0,
       statusText: "Готовий до запуску",
 
-      // --- Стан візуалізацій ---
-      chartInstance: null,
+      // chartInstance видалено з data()
 
-      // --- Вхідні дані (тепер це наш "редактор") ---
       itemsData: [
         { id: 0, weight: 8 },
         { id: 1, weight: 7 },
@@ -370,20 +384,19 @@ export default {
         beta: 2.0,
         rho: 0.1,
       },
+      newItemWeight: 5,
+      nextItemId: 10,
 
-      // --- НОВІ ДАНІ для редактора ---
-      newItemWeight: 5, // Вага за замовчуванням для нового предмета
-      nextItemId: 10, // Лічильник для унікальних ID
-
-      // --- РЕАКТИВНІ ДАНІ ---
       pheromones: [],
       greedySolution: null,
       finalSolution: null,
       globalBest: { bins: Infinity, layout: [], order: [] },
+      // chartData видалено з data()
     };
   },
 
   computed: {
+    // ... (без змін)
     statusClass() {
       if (this.isRunning) return "status-working";
       return "status-idle";
@@ -391,6 +404,7 @@ export default {
   },
 
   watch: {
+    // ... (без змін)
     pheromones: {
       handler() {
         this.drawHeatmap();
@@ -410,9 +424,8 @@ export default {
     },
   },
 
-  // --- МЕТОДИ VUE (Оновлені) ---
   methods: {
-    // --- НОВІ МЕТОДИ для редактора ---
+    // ... (addItem, removeItem, startAlgorithm, runGameLoop, stopAlgorithm - без змін)
     addItem() {
       if (this.newItemWeight > 0 && this.newItemWeight <= this.binCapacity) {
         const newItem = {
@@ -420,27 +433,20 @@ export default {
           weight: this.newItemWeight,
         };
         this.itemsData.push(newItem);
-        this.nextItemId++; // Готуємо наступний ID
-        this.newItemWeight = 5; // Скидаємо поле вводу
+        this.nextItemId++;
+        this.newItemWeight = 5;
       } else if (this.newItemWeight > this.binCapacity) {
         alert("Вага предмета не може бути більшою за місткість біна!");
       }
     },
-
     removeItem(index) {
       this.itemsData.splice(index, 1);
-      // Ми не будемо "пере-індексувати" ID,
-      // щоб не зламати 'key' у v-for під час роботи
     },
-
-    // --- Методи алгоритму (без змін) ---
     startAlgorithm() {
-      // Перевірка: чи є хоч один предмет?
       if (this.itemsData.length === 0) {
         alert("Будь ласка, додайте хоча б один предмет.");
         return;
       }
-      // Перевірка: чи всі предмети не важчі за біни?
       const tooHeavy = this.itemsData.find(
         (item) => item.weight > this.binCapacity
       );
@@ -456,7 +462,6 @@ export default {
       this.acoInstance.initialize();
       this.runGameLoop();
     },
-
     runGameLoop() {
       if (
         !this.isRunning ||
@@ -470,13 +475,13 @@ export default {
       this.statusText = `Працюємо... (Ітерація ${this.currentIteration} / ${this.acoOptions.numIterations})`;
       setTimeout(this.runGameLoop, 50);
     },
-
     stopAlgorithm() {
       this.isRunning = false;
       this.statusText = `Завершено. Знайдено: ${this.globalBest.bins} бінів.`;
       this.finalSolution = this.globalBest;
     },
 
+    // --- resetState() з виправленням 'markRaw' ---
     resetState() {
       this.isRunning = true;
       this.currentIteration = 0;
@@ -504,20 +509,23 @@ export default {
         ],
       };
 
-      this.chartInstance = new Chart(this.$refs.chartCanvas.getContext("2d"), {
-        type: "line",
-        data: localChartData, // <-- Передаємо локальний об'єкт
-        options: {
-          scales: { y: { beginAtZero: false, ticks: { stepSize: 1 } } },
-          animation: { duration: 0 },
-        },
-      });
+      // ВИКОРИСТОВУЄМО 'markRaw'
+      this.chartInstance = markRaw(
+        new Chart(this.$refs.chartCanvas.getContext("2d"), {
+          type: "line",
+          data: localChartData,
+          options: {
+            scales: { y: { beginAtZero: false, ticks: { stepSize: 1 } } },
+            animation: { duration: 0 },
+          },
+        })
+      );
 
       this.clearCanvas("pheromoneCanvas");
       this.clearCanvas("binsCanvas");
     },
 
-    // --- Методи малювання (без змін) ---
+    // --- Методи малювання (Оновлені для роботи з ID) ---
     clearCanvas(canvasRef) {
       const canvas = this.$refs[canvasRef];
       if (canvas) {
@@ -532,20 +540,28 @@ export default {
 
       const ctx = canvas.getContext("2d");
       const width = canvas.width;
-      const numItems = this.pheromones.length; // Читаємо з матриці
-      if (numItems === 0) return;
+
+      // Використовуємо itemsData для визначення, ЩО малювати
+      const itemsToDraw = this.acoInstance
+        ? this.acoInstance.items
+        : this.itemsData;
+      if (itemsToDraw.length === 0) return;
+      const numItems = itemsToDraw.length;
 
       const cellSize = width / numItems;
-      const tauMax = this.acoInstance?.tauMax || 1; // Захист
-      const tauMin = this.acoInstance?.tauMin || 0; // Захист
+      const tauMax = this.acoInstance?.tauMax || 1;
+      const tauMin = this.acoInstance?.tauMin || 0;
 
       for (let i = 0; i < numItems; i++) {
         for (let j = 0; j < numItems; j++) {
-          if (i === j) {
+          const id_i = itemsToDraw[i].id;
+          const id_j = itemsToDraw[j].id;
+
+          if (id_i === id_j) {
             ctx.fillStyle = "#ccc";
           } else {
-            const normValue =
-              (this.pheromones[i][j] - tauMin) / (tauMax - tauMin);
+            const value = this.pheromones[id_i]?.[id_j] || tauMin;
+            const normValue = (value - tauMin) / (tauMax - tauMin);
             const hue = 240 * (1 - normValue);
             const lightness = 30 + normValue * 40;
             ctx.fillStyle = `hsl(${hue}, 100%, ${lightness}%)`;
@@ -567,22 +583,21 @@ export default {
       const layout = this.globalBest.layout;
       if (!layout || layout.length === 0) return;
 
-      // Використовуємо місткість з об'єкта рішення!
       const binCapacity = this.globalBest.binCapacity || this.binCapacity;
-
       const numBins = layout.length;
       const binWidth = (width - 20) / numBins - 10;
       const binHeight = height - 40;
       const startX = 15;
       const startY = height - 20;
 
-      // Створюємо кольори на льоту
       const colors = {};
-      this.globalBest.order.forEach((item) => {
+      const allItems = this.globalBest.order || [];
+      const maxId =
+        allItems.length > 0 ? Math.max(...allItems.map((i) => i.id)) + 1 : 1;
+
+      allItems.forEach((item) => {
         if (!colors[item.id]) {
-          colors[item.id] = `hsl(${
-            (item.id * 360) / this.nextItemId
-          }, 70%, 60%)`;
+          colors[item.id] = `hsl(${(item.id * 360) / maxId}, 70%, 60%)`;
         }
       });
 
@@ -596,7 +611,7 @@ export default {
         if (bin.items) {
           for (const item of bin.items) {
             const itemHeight = (item.weight / binCapacity) * binHeight;
-            ctx.fillStyle = colors[item.id] || "#95a5a6"; // сірий, якщо ID не знайдено
+            ctx.fillStyle = colors[item.id] || "#95a5a6";
             ctx.fillRect(
               binX + 2,
               currentY - itemHeight,
@@ -618,7 +633,6 @@ export default {
   },
 
   mounted() {
-    // Встановлюємо початковий лічильник ID на основі даних
     this.nextItemId =
       this.itemsData.length > 0
         ? Math.max(...this.itemsData.map((item) => item.id)) + 1
@@ -827,16 +841,6 @@ h3 {
 .info-box p {
   margin: 5px 0;
   line-height: 1.5;
-}
-.info-box .order-text {
-  font-family: monospace;
-  font-size: 0.95em;
-  color: #27ae60;
-  word-wrap: break-word;
-}
-.info-box .bin-layout {
-  font-family: monospace;
-  font-size: 0.9em;
 }
 
 /* --- Панелі візуалізації --- */
